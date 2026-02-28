@@ -1,0 +1,245 @@
+# Install required libraries (Run once if needed)
+!pip install gradio PyPDF2 fpdf scikit-learn pandas numpy
+
+import gradio as gr
+import numpy as np
+import pandas as pd
+import re
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.svm import SVC
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score
+from fpdf import FPDF
+import PyPDF2
+from datetime import datetime
+
+# ==============================
+# 1️⃣ Synthetic Training Dataset
+# ==============================
+
+np.random.seed(42)
+data_size = 1200
+
+hemoglobin = np.random.normal(12, 2, data_size)
+rbc = np.random.normal(4.5, 0.6, data_size)
+mcv = np.random.normal(85, 12, data_size)
+age_data = np.random.randint(18, 80, data_size)
+
+anemia = ((hemoglobin < 11) | (rbc < 4)).astype(int)
+
+data = pd.DataFrame({
+    'Hemoglobin': hemoglobin,
+    'RBC': rbc,
+    'MCV': mcv,
+    'Age': age_data,
+    'Anemia': anemia
+})
+
+X = data[['Hemoglobin', 'RBC', 'MCV', 'Age']]
+y = data['Anemia']
+
+scaler = StandardScaler()
+X_scaled = scaler.fit_transform(X)
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X_scaled, y, test_size=0.2, random_state=42
+)
+
+log_model = LogisticRegression()
+log_model.fit(X_train, y_train)
+
+svm_model = SVC(probability=True)
+svm_model.fit(X_train, y_train)
+
+log_acc = accuracy_score(y_test, log_model.predict(X_test))
+svm_acc = accuracy_score(y_test, svm_model.predict(X_test))
+
+# ==============================
+# 2️⃣ PDF TEXT EXTRACTION
+# ==============================
+
+def extract_text_from_pdf(file_path):
+    reader = PyPDF2.PdfReader(file_path)
+    text = ""
+    for page in reader.pages:
+        text += page.extract_text()
+    return text
+
+def extract_cbc_values(text):
+    hemoglobin = re.search(r"Hemoglobin.*?(\d+\.?\d*)", text, re.IGNORECASE)
+    rbc = re.search(r"RBC.*?(\d+\.?\d*)", text, re.IGNORECASE)
+    mcv = re.search(r"MCV.*?(\d+\.?\d*)", text, re.IGNORECASE)
+
+    hb_val = float(hemoglobin.group(1)) if hemoglobin else None
+    rbc_val = float(rbc.group(1)) if rbc else None
+    mcv_val = float(mcv.group(1)) if mcv else None
+
+    return hb_val, rbc_val, mcv_val
+
+# ==============================
+# 3️⃣ PDF REPORT GENERATION
+# ==============================
+
+def generate_pdf(patient_id, model_choice, hb, rbc, mcv, age,
+                 probability, category, accuracy):
+
+    pdf = FPDF()
+    pdf.add_page()
+
+    pdf.set_font("Arial", "B", 16)
+    pdf.cell(200, 10, "HEMOTECH AI MEDICAL REPORT", ln=True, align="C")
+    pdf.ln(10)
+
+    pdf.set_font("Arial", size=12)
+    pdf.cell(0, 8, f"Patient ID: {patient_id}", ln=True)
+    pdf.cell(0, 8, f"Age: {age}", ln=True)
+    pdf.cell(0, 8, f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}", ln=True)
+    pdf.ln(5)
+
+    pdf.cell(0, 8, "CBC Parameters:", ln=True)
+    pdf.cell(0, 8, f"Hemoglobin: {hb} g/dL", ln=True)
+    pdf.cell(0, 8, f"RBC Count: {rbc}", ln=True)
+    pdf.cell(0, 8, f"MCV: {mcv} fL", ln=True)
+    pdf.ln(5)
+
+    pdf.cell(0, 8, "AI Analysis:", ln=True)
+    pdf.cell(0, 8, f"Model Used: {model_choice}", ln=True)
+    pdf.cell(0, 8, f"Model Accuracy: {round(accuracy*100,2)}%", ln=True)
+    pdf.cell(0, 8, f"Risk Probability: {round(probability*100,2)}%", ln=True)
+    pdf.cell(0, 8, f"Risk Category: {category}", ln=True)
+
+    pdf.ln(5)
+    pdf.multi_cell(0, 8,
+                   "Clinical Recommendation:\n"
+                   "If risk is Moderate or High, consult a physician.\n"
+                   "This tool is for screening only.")
+
+    filename = f"Report_{patient_id}.pdf"
+    pdf.output(filename)
+    return filename
+
+# ==============================
+# 4️⃣ COMMON PREDICTION LOGIC
+# ==============================
+
+def run_prediction(patient_id, model_choice, hb, rbc, mcv, age):
+
+    input_data = np.array([[hb, rbc, mcv, age]])
+    input_scaled = scaler.transform(input_data)
+
+    if model_choice == "Logistic Regression":
+        model = log_model
+        acc = log_acc
+    else:
+        model = svm_model
+        acc = svm_acc
+
+    probability = model.predict_proba(input_scaled)[0][1]
+
+    if probability < 0.3:
+        category = "Low Risk"
+    elif probability < 0.7:
+        category = "Moderate Risk"
+    else:
+        category = "High Risk"
+
+    pdf_file = generate_pdf(patient_id, model_choice, hb, rbc, mcv, age,
+                            probability, category, acc)
+
+    summary = f"""
+Patient ID: {patient_id}
+
+Hemoglobin: {hb}
+RBC: {rbc}
+MCV: {mcv}
+Age: {age}
+
+Anemia Probability: {round(probability*100,2)}%
+Risk Category: {category}
+
+Model Used: {model_choice}
+Model Accuracy: {round(acc*100,2)}%
+"""
+
+    return summary, pdf_file
+
+# Manual Entry Prediction
+def predict_manual(patient_id, model_choice, hb, rbc, mcv, age):
+    return run_prediction(patient_id, model_choice, hb, rbc, mcv, age)
+
+# PDF Upload Prediction
+def predict_from_file(patient_id, file, model_choice, age):
+    text = extract_text_from_pdf(file.name)
+    hb, rbc, mcv = extract_cbc_values(text)
+
+    if hb is None or rbc is None or mcv is None:
+        return "Could not extract CBC values.", None
+
+    return run_prediction(patient_id, model_choice, hb, rbc, mcv, age)
+
+# ==============================
+# 5️⃣ Doctor Login
+# ==============================
+
+def doctor_login(username, password):
+    if username == "doctor" and password == "med123":
+        return "Login Successful. Welcome Dr. " + username.capitalize()
+    else:
+        return "Login Failed. Try again."
+
+# ==============================
+# 6️⃣ UI BUILD
+# ==============================
+
+with gr.Blocks() as demo:
+
+    gr.Markdown("# 🩸 HemoTech AI - Complete CBC Analyzer")
+    gr.Markdown("Upload report OR enter CBC values manually.")
+
+    # -------- Manual Entry --------
+    gr.Markdown("## 🔹 Manual Entry")
+    patient_id_m = gr.Textbox(label="Patient ID")
+    model_choice_m = gr.Radio(["Logistic Regression", "Support Vector Machine"])
+    hb_m = gr.Number(label="Hemoglobin (g/dL)")
+    rbc_m = gr.Number(label="RBC Count")
+    mcv_m = gr.Number(label="MCV (fL)")
+    age_m = gr.Number(label="Age")
+    manual_btn = gr.Button("Analyze Manual Entry")
+
+    output_manual = gr.Textbox(label="Clinical Summary", lines=15)
+    pdf_manual = gr.File(label="Download Report")
+
+    manual_btn.click(
+        predict_manual,
+        inputs=[patient_id_m, model_choice_m, hb_m, rbc_m, mcv_m, age_m],
+        outputs=[output_manual, pdf_manual]
+    )
+
+    # -------- PDF Upload --------
+    gr.Markdown("## 🔹 Upload CBC PDF")
+    patient_id_f = gr.Textbox(label="Patient ID")
+    age_f = gr.Number(label="Age")
+    file_input = gr.File(label="Upload CBC PDF")
+    model_choice_f = gr.Radio(["Logistic Regression", "Support Vector Machine"])
+    file_btn = gr.Button("Analyze Uploaded Report")
+
+    output_file = gr.Textbox(label="Clinical Summary", lines=15)
+    pdf_file = gr.File(label="Download Report")
+
+    file_btn.click(
+        predict_from_file,
+        inputs=[patient_id_f, file_input, model_choice_f, age_f],
+        outputs=[output_file, pdf_file]
+    )
+
+    # -------- Doctor Login --------
+    gr.Markdown("## 👨‍⚕️ Doctor Login")
+    username = gr.Textbox(label="Username")
+    password = gr.Textbox(label="Password", type="password")
+    login_btn = gr.Button("Login")
+    login_status = gr.Textbox(label="Login Status")
+
+    login_btn.click(doctor_login, inputs=[username, password], outputs=login_status)
+
+demo.launch()
